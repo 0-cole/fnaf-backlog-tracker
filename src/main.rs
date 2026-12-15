@@ -52,8 +52,15 @@ impl PlatformFilter {
 
 #[derive(Debug, Clone)]
 enum UndoAction {
-    StatusChange { id: String, prev: Status },
-    PriorityToggle { id: String, prev: bool, prev_rank: u32 },
+    StatusChange {
+        id: String,
+        prev: Status,
+    },
+    PriorityToggle {
+        id: String,
+        prev: bool,
+        prev_rank: u32,
+    },
 }
 
 enum CardAction {
@@ -126,9 +133,8 @@ impl BacklogApp {
             _ => (default_games(), true, 0, HashMap::new()),
         };
         let before_dedup = games.len();
-        games.retain(|g| {
-            g.id != "bondees-barnyard-safety-violation" && g.id != "project-frostbite"
-        });
+        games
+            .retain(|g| g.id != "bondees-barnyard-safety-violation" && g.id != "project-frostbite");
         if games.len() != before_dedup {
             merged_new = true;
         }
@@ -552,9 +558,7 @@ impl BacklogApp {
                 .games
                 .iter()
                 .enumerate()
-                .filter(|(_, g)| {
-                    self.matches_filters(g) && g.category != Category::SoonToRelease
-                })
+                .filter(|(_, g)| self.matches_filters(g) && g.category != Category::SoonToRelease)
                 .map(|(i, _)| i)
                 .collect();
         }
@@ -658,7 +662,11 @@ impl eframe::App for BacklogApp {
             self.start_background_sync(false);
         }
         // Keep the 5-minute background auto-sync timer alive even when idle
-        ctx.request_repaint_after(Duration::from_secs(if self.sync_in_flight { 1 } else { 15 }));
+        ctx.request_repaint_after(Duration::from_secs(if self.sync_in_flight {
+            1
+        } else {
+            15
+        }));
         self.check_secret_code(ctx);
         if let Some((_, ts)) = &self.toast {
             if ts.elapsed() > Duration::from_secs(5) {
@@ -755,14 +763,14 @@ impl eframe::App for BacklogApp {
                         }
 
                         let rand_btn = egui::Button::new(
-                            RichText::new("Random Pick")
-                                .strong()
-                                .color(Color32::WHITE),
+                            RichText::new("Random Pick").strong().color(Color32::WHITE),
                         )
                         .fill(Color32::from_rgb(124, 58, 237));
                         if ui
                             .add(rand_btn)
-                            .on_hover_text("Spin & pick a random game matching your current filters")
+                            .on_hover_text(
+                                "Spin & pick a random game matching your current filters",
+                            )
                             .clicked()
                         {
                             self.start_spinner();
@@ -802,7 +810,10 @@ impl eframe::App for BacklogApp {
                         };
 
                         let sync_btn = egui::Button::new(
-                            RichText::new(sync_text).size(12.0).strong().color(sync_text_col),
+                            RichText::new(sync_text)
+                                .size(12.0)
+                                .strong()
+                                .color(sync_text_col),
                         )
                         .fill(sync_fill)
                         .rounding(Rounding::same(6.0));
@@ -884,8 +895,7 @@ impl eframe::App for BacklogApp {
 
                 ui.add_space(4.0);
                 let bar_w = ui.available_width();
-                let (bar_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(bar_w, 12.0), Sense::hover());
+                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 12.0), Sense::hover());
                 let painter = ui.painter();
                 painter.rect_filled(bar_rect, Rounding::same(6.0), Color32::from_rgb(28, 33, 44));
 
@@ -959,16 +969,13 @@ impl eframe::App for BacklogApp {
                         } else {
                             Stroke::new(1.0_f32, Color32::from_rgb(48, 55, 70))
                         };
-                        let btn = egui::Button::new(
-                            RichText::new(text)
-                                .size(13.0)
-                                .strong()
-                                .color(if active {
-                                    Color32::WHITE
-                                } else {
-                                    Color32::from_rgb(190, 198, 212)
-                                }),
-                        )
+                        let btn = egui::Button::new(RichText::new(text).size(13.0).strong().color(
+                            if active {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(190, 198, 212)
+                            },
+                        ))
                         .fill(fill)
                         .stroke(stroke)
                         .rounding(Rounding::same(8.0));
@@ -986,7 +993,9 @@ impl eframe::App for BacklogApp {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
                             .desired_width(search_w)
-                            .hint_text("Search title, creator, mechanic, or YouTuber (3FS, Pastra...)"),
+                            .hint_text(
+                                "Search title, creator, mechanic, or YouTuber (3FS, Pastra...)",
+                            ),
                     );
                     if !self.search.is_empty() && ui.button("Clear").clicked() {
                         self.search.clear();
@@ -1034,7 +1043,11 @@ impl eframe::App for BacklogApp {
                     {
                         self.effort_filter = None;
                     }
-                    for (key, label) in [("high", "High Effort"), ("medium", "Medium Effort"), ("low", "Low Effort")] {
+                    for (key, label) in [
+                        ("high", "High Effort"),
+                        ("medium", "Medium Effort"),
+                        ("low", "Low Effort"),
+                    ] {
                         let active = self.effort_filter == Some(key);
                         if ui
                             .selectable_label(active, RichText::new(label).size(12.5))
@@ -1077,7 +1090,8 @@ impl eframe::App for BacklogApp {
                             egui::ComboBox::from_id_salt("new_platform_combo")
                                 .selected_text(&self.new_platform)
                                 .show_ui(ui, |ui| {
-                                    for p in ["Game Jolt", "itch.io", "Game Jolt & itch.io", "Steam"]
+                                    for p in
+                                        ["Game Jolt", "itch.io", "Game Jolt & itch.io", "Steam"]
                                     {
                                         ui.selectable_value(
                                             &mut self.new_platform,
@@ -1113,9 +1127,7 @@ impl eframe::App for BacklogApp {
                                     .hint_text("Direct URL (optional; auto-searches otherwise)"),
                             );
                             let submit_btn = egui::Button::new(
-                                RichText::new("Save Game")
-                                    .strong()
-                                    .color(Color32::WHITE),
+                                RichText::new("Save Game").strong().color(Color32::WHITE),
                             )
                             .fill(Color32::from_rgb(16, 185, 129));
                             if ui.add(submit_btn).clicked() && !self.new_title.trim().is_empty() {
@@ -1959,173 +1971,172 @@ fn render_game_card(
         ..Default::default()
     };
 
-    let frame_resp = frame.show(ui, |ui| {
-        let card_avail = ui.available_width();
-        let wide_layout = card_avail >= 740.0;
+    let frame_resp =
+        frame.show(ui, |ui| {
+            let card_avail = ui.available_width();
+            let wide_layout = card_avail >= 740.0;
 
-        ui.horizontal_top(|ui| {
-            // Left Tactile Painted Status Indicator (Click to toggle Played!)
-            let (check_rect, check_resp) =
-                ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::click());
-            paint_status_circle(
-                ui.painter(),
-                check_rect.center(),
-                game.status,
-                check_resp.hovered(),
-            );
-            if check_resp
-                .on_hover_text(if is_played {
-                    "Click to move back to To-Do"
-                } else {
-                    "Click to mark as PLAYED"
-                })
-                .clicked()
-            {
-                let next = if is_played || is_dropped {
-                    Status::Todo
-                } else {
-                    Status::Played
-                };
-                actions.push(CardAction::SetStatus(game.id.clone(), next));
-            }
-
-            ui.add_space(6.0);
-
-            // Middle: Title, Status Pill, Metadata, Hook, YouTubers
-            let info_w = if wide_layout {
-                (card_avail - 36.0 - 310.0).max(200.0)
-            } else {
-                (card_avail - 40.0).max(120.0)
-            };
-            ui.vertical(|ui| {
-                ui.set_min_width(info_w);
-                ui.set_max_width(info_w);
-
-                ui.horizontal_wrapped(|ui| {
-                    if is_played {
-                        draw_pill(
-                            ui,
-                            "PLAYED",
-                            Color32::from_rgb(16, 185, 129),
-                            Color32::WHITE,
-                        );
-                    } else if is_dropped {
-                        draw_pill(
-                            ui,
-                            "DROPPED",
-                            Color32::from_rgb(159, 18, 57),
-                            Color32::from_rgb(255, 228, 230),
-                        );
-                    } else if is_priority {
-                        draw_pill(
-                            ui,
-                            &format!("#{} PRIORITY", game.priority_rank.max(1)),
-                            Color32::from_rgb(245, 185, 66),
-                            Color32::from_rgb(22, 16, 4),
-                        );
-                    } else if game.is_demo {
-                        draw_pill(
-                            ui,
-                            "DEMO / ALPHA",
-                            Color32::from_rgb(14, 116, 144),
-                            Color32::from_rgb(207, 250, 254),
-                        );
-                    }
-
-                    let title_text = if is_played || is_dropped {
-                        RichText::new(&game.title)
-                            .size(15.5)
-                            .strong()
-                            .strikethrough()
-                            .color(Color32::from_rgb(148, 163, 184))
-                    } else {
-                        RichText::new(&game.title)
-                            .size(15.5)
-                            .strong()
-                            .color(Color32::from_rgb(244, 246, 250))
-                    };
-                    ui.label(title_text);
-
-                    draw_outline_pill(ui, &game.platform, stripe_col);
-                });
-
-                ui.label(
-                    RichText::new(format!("By {}  |  {}", game.creator, game.release))
-                        .size(12.0)
-                        .color(Color32::from_rgb(155, 165, 184)),
+            ui.horizontal_top(|ui| {
+                // Left Tactile Painted Status Indicator (Click to toggle Played!)
+                let (check_rect, check_resp) =
+                    ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::click());
+                paint_status_circle(
+                    ui.painter(),
+                    check_rect.center(),
+                    game.status,
+                    check_resp.hovered(),
                 );
+                if check_resp
+                    .on_hover_text(if is_played {
+                        "Click to move back to To-Do"
+                    } else {
+                        "Click to mark as PLAYED"
+                    })
+                    .clicked()
+                {
+                    let next = if is_played || is_dropped {
+                        Status::Todo
+                    } else {
+                        Status::Played
+                    };
+                    actions.push(CardAction::SetStatus(game.id.clone(), next));
+                }
 
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(&game.hook)
-                        .size(13.0)
-                        .color(if is_played || is_dropped {
+                ui.add_space(6.0);
+
+                // Middle: Title, Status Pill, Metadata, Hook, YouTubers
+                let info_w = if wide_layout {
+                    (card_avail - 36.0 - 310.0).max(200.0)
+                } else {
+                    (card_avail - 40.0).max(120.0)
+                };
+                ui.vertical(|ui| {
+                    ui.set_min_width(info_w);
+                    ui.set_max_width(info_w);
+
+                    ui.horizontal_wrapped(|ui| {
+                        if is_played {
+                            draw_pill(
+                                ui,
+                                "PLAYED",
+                                Color32::from_rgb(16, 185, 129),
+                                Color32::WHITE,
+                            );
+                        } else if is_dropped {
+                            draw_pill(
+                                ui,
+                                "DROPPED",
+                                Color32::from_rgb(159, 18, 57),
+                                Color32::from_rgb(255, 228, 230),
+                            );
+                        } else if is_priority {
+                            draw_pill(
+                                ui,
+                                &format!("#{} PRIORITY", game.priority_rank.max(1)),
+                                Color32::from_rgb(245, 185, 66),
+                                Color32::from_rgb(22, 16, 4),
+                            );
+                        } else if game.is_demo {
+                            draw_pill(
+                                ui,
+                                "DEMO / ALPHA",
+                                Color32::from_rgb(14, 116, 144),
+                                Color32::from_rgb(207, 250, 254),
+                            );
+                        }
+
+                        let title_text = if is_played || is_dropped {
+                            RichText::new(&game.title)
+                                .size(15.5)
+                                .strong()
+                                .strikethrough()
+                                .color(Color32::from_rgb(148, 163, 184))
+                        } else {
+                            RichText::new(&game.title)
+                                .size(15.5)
+                                .strong()
+                                .color(Color32::from_rgb(244, 246, 250))
+                        };
+                        ui.label(title_text);
+
+                        draw_outline_pill(ui, &game.platform, stripe_col);
+                    });
+
+                    ui.label(
+                        RichText::new(format!("By {}  |  {}", game.creator, game.release))
+                            .size(12.0)
+                            .color(Color32::from_rgb(155, 165, 184)),
+                    );
+
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(&game.hook).size(13.0).color(
+                        if is_played || is_dropped {
                             Color32::from_rgb(148, 163, 184)
                         } else {
                             Color32::from_rgb(215, 222, 235)
-                        }),
-                );
+                        },
+                    ));
 
-                if !game.youtubers.is_empty() {
-                    ui.add_space(3.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Covered by:")
-                                .size(12.0)
-                                .color(Color32::from_rgb(138, 148, 166)),
-                        );
-                        for yt in &game.youtubers {
-                            draw_outline_pill(ui, yt, Color32::from_rgb(90, 102, 125));
-                        }
+                    if !game.youtubers.is_empty() {
+                        ui.add_space(3.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Covered by:")
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(138, 148, 166)),
+                            );
+                            for yt in &game.youtubers {
+                                draw_outline_pill(ui, yt, Color32::from_rgb(90, 102, 125));
+                            }
+                        });
+                    }
+                });
+
+                if wide_layout {
+                    // Right Action Column: Priority, Mark Played/Undo, Drop, Lookup Links
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                render_card_status_actions(
+                                    ui,
+                                    game,
+                                    in_priority_section,
+                                    can_move_up,
+                                    can_move_down,
+                                    is_played,
+                                    is_dropped,
+                                    actions,
+                                );
+                            });
+
+                            ui.add_space(4.0);
+
+                            ui.horizontal(|ui| {
+                                render_card_link_actions(ui, game, actions);
+                            });
+                        });
                     });
                 }
             });
 
-            if wide_layout {
-                // Right Action Column: Priority, Mark Played/Undo, Drop, Lookup Links
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            render_card_status_actions(
-                                ui,
-                                game,
-                                in_priority_section,
-                                can_move_up,
-                                can_move_down,
-                                is_played,
-                                is_dropped,
-                                actions,
-                            );
-                        });
-
-                        ui.add_space(4.0);
-
-                        ui.horizontal(|ui| {
-                            render_card_link_actions(ui, game, actions);
-                        });
-                    });
+            if !wide_layout {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    render_card_status_actions(
+                        ui,
+                        game,
+                        in_priority_section,
+                        can_move_up,
+                        can_move_down,
+                        is_played,
+                        is_dropped,
+                        actions,
+                    );
+                    ui.separator();
+                    render_card_link_actions(ui, game, actions);
                 });
             }
         });
-
-        if !wide_layout {
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                render_card_status_actions(
-                    ui,
-                    game,
-                    in_priority_section,
-                    can_move_up,
-                    can_move_down,
-                    is_played,
-                    is_dropped,
-                    actions,
-                );
-                ui.separator();
-                render_card_link_actions(ui, game, actions);
-            });
-        }
-    });
 
     // Paint thick colored accent stripe on left edge of card
     let r = frame_resp.response.rect;
@@ -2367,8 +2378,16 @@ fn paint_status_circle(painter: &egui::Painter, center: Pos2, status: Status, ho
             painter.line_segment([p2, p3], Stroke::new(2.5_f32, Color32::WHITE));
         }
         Status::Dropped => {
-            painter.circle_filled(center, radius, Color32::from_rgba_unmultiplied(225, 29, 72, 45));
-            painter.circle_stroke(center, radius, Stroke::new(1.8_f32, Color32::from_rgb(225, 29, 72)));
+            painter.circle_filled(
+                center,
+                radius,
+                Color32::from_rgba_unmultiplied(225, 29, 72, 45),
+            );
+            painter.circle_stroke(
+                center,
+                radius,
+                Stroke::new(1.8_f32, Color32::from_rgb(225, 29, 72)),
+            );
             let d = 4.5;
             painter.line_segment(
                 [
@@ -2402,8 +2421,14 @@ fn paint_status_circle(painter: &egui::Painter, center: Pos2, status: Status, ho
                 let p1 = Pos2::new(center.x - 4.5, center.y + 0.5);
                 let p2 = Pos2::new(center.x - 1.0, center.y + 3.8);
                 let p3 = Pos2::new(center.x + 4.8, center.y - 3.2);
-                painter.line_segment([p1, p2], Stroke::new(2.0_f32, Color32::from_rgb(52, 211, 153)));
-                painter.line_segment([p2, p3], Stroke::new(2.0_f32, Color32::from_rgb(52, 211, 153)));
+                painter.line_segment(
+                    [p1, p2],
+                    Stroke::new(2.0_f32, Color32::from_rgb(52, 211, 153)),
+                );
+                painter.line_segment(
+                    [p2, p3],
+                    Stroke::new(2.0_f32, Color32::from_rgb(52, 211, 153)),
+                );
             }
         }
     }

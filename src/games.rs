@@ -174,8 +174,19 @@ fn ge(
     direct_url: Option<&str>,
 ) -> Game {
     let mut g = game(
-        id, title, creator, "Game Jolt", release, category, &[], hook, Status::Todo, false, 0,
-        is_demo, direct_url,
+        id,
+        title,
+        creator,
+        "Game Jolt",
+        release,
+        category,
+        &[],
+        hook,
+        Status::Todo,
+        false,
+        0,
+        is_demo,
+        direct_url,
     );
     g.effort = effort.to_string();
     g

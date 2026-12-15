@@ -157,7 +157,8 @@ pub fn merge_states(local: &PersistedState, remote: &PersistedState) -> MergeRes
     };
 
     let mut seen: HashSet<String> = HashSet::new();
-    let mut ordered_ids: Vec<String> = Vec::with_capacity(local.games.len().max(remote.games.len()));
+    let mut ordered_ids: Vec<String> =
+        Vec::with_capacity(local.games.len().max(remote.games.len()));
     for g in primary.iter().chain(secondary.iter()) {
         if seen.insert(g.id.clone()) {
             ordered_ids.push(g.id.clone());
@@ -190,7 +191,11 @@ pub fn merge_states(local: &PersistedState, remote: &PersistedState) -> MergeRes
 
         match (loc, rem) {
             (Some(l), Some(r)) => {
-                let mut m = if remote_is_newer { r.clone() } else { l.clone() };
+                let mut m = if remote_is_newer {
+                    r.clone()
+                } else {
+                    l.clone()
+                };
 
                 // Keep non-empty direct_url and effort if either side has it
                 if m.direct_url.is_none() {
@@ -326,15 +331,25 @@ fn curl_request(
     token: &str,
     body_json: Option<&str>,
 ) -> Result<(u16, String), String> {
+    curl_request_accept(method, url, token, body_json, "application/vnd.github+json")
+}
+
+fn curl_request_accept(
+    method: &str,
+    url: &str,
+    token: &str,
+    body_json: Option<&str>,
+    accept: &str,
+) -> Result<(u16, String), String> {
     let mut cmd = Command::new("curl.exe");
     cmd.args([
         "-sS",
         "--max-time",
-        "20",
+        "60",
         "-X",
         method,
         "-H",
-        "Accept: application/vnd.github+json",
+        &format!("Accept: {accept}"),
         "-H",
         "X-GitHub-Api-Version: 2022-11-28",
         "-H",
@@ -343,7 +358,12 @@ fn curl_request(
         &format!("Authorization: Bearer {token}"),
     ]);
     if body_json.is_some() {
-        cmd.args(["-H", "Content-Type: application/json", "--data-binary", "@-"]);
+        cmd.args([
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            "@-",
+        ]);
         cmd.stdin(Stdio::piped());
     }
     cmd.args(["-w", "\n%{http_code}", url]);
@@ -440,13 +460,30 @@ pub fn sync_with_github(local: PersistedState) -> Result<SyncOutcome, String> {
                 if put_status == 409 && attempt == 0 {
                     continue;
                 }
-                return Err(format!("GitHub upload failed (HTTP {put_status}): {put_body}"));
+                return Err(format!(
+                    "GitHub upload failed (HTTP {put_status}): {put_body}"
+                ));
             }
             200 => {
                 let gh_file: GithubContentsGet = serde_json::from_str(&body)
                     .map_err(|e| format!("Failed to parse GitHub metadata: {e}"))?;
-                let decoded_bytes = base64_decode(&gh_file.content)
-                    .map_err(|e| format!("Base64 decode failed: {e}"))?;
+                let decoded_bytes = if gh_file.content.trim().is_empty() {
+                    // File is >1 MB: the contents API omits the body, so fetch it raw.
+                    let (raw_status, raw_body) = curl_request_accept(
+                        "GET",
+                        &get_url,
+                        &token,
+                        None,
+                        "application/vnd.github.raw",
+                    )?;
+                    if raw_status != 200 {
+                        return Err(format!("GitHub raw download failed (HTTP {raw_status})"));
+                    }
+                    raw_body.into_bytes()
+                } else {
+                    base64_decode(&gh_file.content)
+                        .map_err(|e| format!("Base64 decode failed: {e}"))?
+                };
                 let remote: PersistedState = serde_json::from_slice(&decoded_bytes)
                     .map_err(|e| format!("Invalid remote save JSON: {e}"))?;
 
@@ -465,8 +502,8 @@ pub fn sync_with_github(local: PersistedState) -> Result<SyncOutcome, String> {
                         branch: &cfg.branch,
                         sha: Some(gh_file.sha),
                     };
-                    let payload_str = serde_json::to_string(&payload)
-                        .map_err(|e| format!("JSON error: {e}"))?;
+                    let payload_str =
+                        serde_json::to_string(&payload).map_err(|e| format!("JSON error: {e}"))?;
                     let (put_status, put_body) =
                         curl_request("PUT", &put_url, &token, Some(&payload_str))?;
                     if put_status == 200 || put_status == 201 {
@@ -476,7 +513,10 @@ pub fn sync_with_github(local: PersistedState) -> Result<SyncOutcome, String> {
                                 merge.pulled_game_updates, merge.pushed_game_updates
                             )
                         } else {
-                            format!("Synced: pushed {} update(s) to GitHub", merge.pushed_game_updates.max(1))
+                            format!(
+                                "Synced: pushed {} update(s) to GitHub",
+                                merge.pushed_game_updates.max(1)
+                            )
                         };
                         return Ok(SyncOutcome {
                             merged: merge.merged,
@@ -487,11 +527,16 @@ pub fn sync_with_github(local: PersistedState) -> Result<SyncOutcome, String> {
                     if put_status == 409 && attempt == 0 {
                         continue;
                     }
-                    return Err(format!("GitHub push failed (HTTP {put_status}): {put_body}"));
+                    return Err(format!(
+                        "GitHub push failed (HTTP {put_status}): {put_body}"
+                    ));
                 }
 
                 let summary = if merge.pulled_game_updates > 0 {
-                    format!("Synced: pulled {} update(s) from GitHub", merge.pulled_game_updates)
+                    format!(
+                        "Synced: pulled {} update(s) from GitHub",
+                        merge.pulled_game_updates
+                    )
                 } else {
                     "Up to date with GitHub".to_string()
                 };
@@ -555,10 +600,7 @@ fn b64_val(b: u8) -> Option<u8> {
 }
 
 fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.len() % 4 != 0 {
         return Err("Invalid base64 length".to_string());
     }
