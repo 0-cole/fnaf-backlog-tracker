@@ -1,12 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod games;
+mod sync;
 
 use eframe::egui::{self, Color32, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 use games::{default_games, imscared_easter_egg, Category, Game, Status};
-use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use sync::{PersistedState, SyncOutcome};
+
+const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(300); // 5 minutes
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewFilter {
@@ -43,12 +48,6 @@ impl PlatformFilter {
             PlatformFilter::Steam => platform.contains("Steam"),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PersistedState {
-    games: Vec<Game>,
-    separate_played_section: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +99,16 @@ struct BacklogApp {
     spinner: Option<SpinnerState>,
     secret_buf: String,
     remote_rx: Option<std::sync::mpsc::Receiver<Vec<Game>>>,
+    saved_at_ms: u64,
+    deleted_custom_ids: HashMap<String, u64>,
+    sync_rx: Option<mpsc::Receiver<Result<SyncOutcome, String>>>,
+    sync_in_flight: bool,
+    sync_manual_toast: bool,
+    last_sync_attempt: Instant,
+    last_sync_ok: Option<Instant>,
+    last_sync_summary: String,
+    last_sync_error: Option<String>,
+    dirty_since_sync: bool,
 }
 
 impl BacklogApp {
@@ -107,9 +116,14 @@ impl BacklogApp {
         configure_theme(&cc.egui_ctx);
         let loaded = load_state();
         let mut merged_new = false;
-        let (mut games, separate_played_section) = match loaded {
-            Some(st) if !st.games.is_empty() => (st.games, st.separate_played_section),
-            _ => (default_games(), true),
+        let (mut games, separate_played_section, saved_at_ms, deleted_custom_ids) = match loaded {
+            Some(st) if !st.games.is_empty() => (
+                st.games,
+                st.separate_played_section,
+                st.saved_at_ms,
+                st.deleted_custom_ids,
+            ),
+            _ => (default_games(), true, 0, HashMap::new()),
         };
         let before_dedup = games.len();
         games.retain(|g| {
@@ -170,11 +184,23 @@ impl BacklogApp {
             spinner: None,
             secret_buf: String::new(),
             remote_rx: Some(rx),
+            saved_at_ms,
+            deleted_custom_ids,
+            sync_rx: None,
+            sync_in_flight: false,
+            sync_manual_toast: false,
+            last_sync_attempt: Instant::now(),
+            last_sync_ok: None,
+            last_sync_summary: "Starting GitHub sync...".to_string(),
+            last_sync_error: None,
+            dirty_since_sync: false,
         };
         app.normalize_priority_ranks();
         if merged_new {
             app.persist();
         }
+        // Pull & merge from private GitHub repo on startup
+        app.start_background_sync(false);
         app
     }
 
@@ -208,28 +234,98 @@ impl BacklogApp {
         added
     }
 
-    fn normalize_priority_ranks(&mut self) {
-        let mut prio_indices: Vec<usize> = self
-            .games
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| g.priority && g.status == Status::Todo)
-            .map(|(i, _)| i)
-            .collect();
-        prio_indices.sort_by_key(|&i| (self.games[i].priority_rank, self.games[i].title.clone()));
-        for (rank_idx, &gi) in prio_indices.iter().enumerate() {
-            self.games[gi].priority_rank = (rank_idx as u32) + 1;
+    fn snapshot_state(&self) -> PersistedState {
+        PersistedState {
+            games: self.games.clone(),
+            separate_played_section: self.separate_played_section,
+            saved_at_ms: self.saved_at_ms,
+            deleted_custom_ids: self.deleted_custom_ids.clone(),
         }
     }
 
-    fn persist(&self) {
-        let st = PersistedState {
-            games: self.games.clone(),
-            separate_played_section: self.separate_played_section,
+    fn start_background_sync(&mut self, manual: bool) {
+        if self.sync_in_flight {
+            return;
+        }
+        let snapshot = self.snapshot_state();
+        let (tx, rx) = mpsc::channel();
+        self.sync_rx = Some(rx);
+        self.sync_in_flight = true;
+        self.sync_manual_toast = manual;
+        self.last_sync_attempt = Instant::now();
+        self.last_sync_summary = "Syncing...".to_string();
+
+        std::thread::spawn(move || {
+            let res = sync::sync_with_github(snapshot);
+            let _ = tx.send(res);
+        });
+    }
+
+    fn poll_background_sync(&mut self) {
+        let result = match &self.sync_rx {
+            Some(rx) => match rx.try_recv() {
+                Ok(res) => Some(res),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Sync worker disconnected unexpectedly".to_string()))
+                }
+            },
+            None => None,
         };
+
+        if let Some(res) = result {
+            self.sync_rx = None;
+            self.sync_in_flight = false;
+            let manual = self.sync_manual_toast;
+            self.sync_manual_toast = false;
+
+            match res {
+                Ok(outcome) => {
+                    // Re-merge with current in-memory state so any clicks made while syncing are preserved
+                    let live = self.snapshot_state();
+                    let final_merge = sync::merge_states(&live, &outcome.merged);
+                    self.games = final_merge.merged.games;
+                    self.separate_played_section = final_merge.merged.separate_played_section;
+                    self.saved_at_ms = final_merge.merged.saved_at_ms;
+                    self.deleted_custom_ids = final_merge.merged.deleted_custom_ids;
+                    self.normalize_priority_ranks();
+                    self.write_state_file();
+
+                    self.last_sync_ok = Some(Instant::now());
+                    self.last_sync_error = None;
+                    self.last_sync_summary = outcome.summary.clone();
+                    self.dirty_since_sync = final_merge.needs_push;
+
+                    if outcome.pulled_game_updates > 0 || manual {
+                        self.set_toast(outcome.summary);
+                    }
+                }
+                Err(err) => {
+                    self.last_sync_error = Some(err.clone());
+                    self.last_sync_summary = "Sync error".to_string();
+                    if manual {
+                        self.set_toast(format!("GitHub sync failed: {err}"));
+                    }
+                }
+            }
+        }
+    }
+
+    fn normalize_priority_ranks(&mut self) {
+        sync::normalize_priority_ranks(&mut self.games);
+    }
+
+    fn write_state_file(&self) {
+        let st = self.snapshot_state();
         if let Ok(json) = serde_json::to_string_pretty(&st) {
             let _ = std::fs::write(state_file_path(), json);
         }
+    }
+
+    fn persist(&mut self) {
+        self.saved_at_ms = sync::now_ms();
+        self.dirty_since_sync = true;
+        self.write_state_file();
     }
 
     fn set_toast(&mut self, msg: impl Into<String>) {
@@ -259,9 +355,12 @@ impl BacklogApp {
                         if g.status != new_status {
                             let prev = g.status;
                             let title = g.title.clone();
+                            let now = sync::now_ms();
                             g.status = new_status;
+                            g.status_updated_at = now;
                             if new_status == Status::Todo && g.priority && g.priority_rank == 0 {
                                 g.priority_rank = next_rank;
+                                g.priority_updated_at = now;
                             }
                             self.last_undo = Some(UndoAction::StatusChange { id, prev });
                             let label = match new_status {
@@ -280,11 +379,14 @@ impl BacklogApp {
                         let prev = g.priority;
                         let prev_rank = g.priority_rank;
                         let title = g.title.clone();
+                        let now = sync::now_ms();
                         g.priority = !prev;
+                        g.priority_updated_at = now;
                         if g.priority {
                             g.priority_rank = next_rank;
                             if g.status == Status::Dropped {
                                 g.status = Status::Todo;
+                                g.status_updated_at = now;
                             }
                             self.set_toast(format!("{title} pinned to Priority Queue"));
                         } else {
@@ -322,9 +424,12 @@ impl BacklogApp {
                         if let Some(sp) = swap_pos {
                             let a = prio_indices[pos];
                             let b = prio_indices[sp];
+                            let now = sync::now_ms();
                             let ra = self.games[a].priority_rank;
                             self.games[a].priority_rank = self.games[b].priority_rank;
                             self.games[b].priority_rank = ra;
+                            self.games[a].priority_updated_at = now;
+                            self.games[b].priority_updated_at = now;
                             changed = true;
                         }
                     }
@@ -336,6 +441,7 @@ impl BacklogApp {
                     let before = self.games.len();
                     self.games.retain(|g| g.id != id);
                     if self.games.len() != before {
+                        self.deleted_custom_ids.insert(id, sync::now_ms());
                         self.last_undo = None;
                         self.set_toast("Removed custom game");
                         changed = true;
@@ -351,10 +457,12 @@ impl BacklogApp {
 
     fn apply_undo(&mut self) {
         if let Some(undo) = self.last_undo.take() {
+            let now = sync::now_ms();
             match undo {
                 UndoAction::StatusChange { id, prev } => {
                     if let Some(g) = self.games.iter_mut().find(|g| g.id == id) {
                         g.status = prev;
+                        g.status_updated_at = now;
                     }
                 }
                 UndoAction::PriorityToggle {
@@ -365,6 +473,7 @@ impl BacklogApp {
                     if let Some(g) = self.games.iter_mut().find(|g| g.id == id) {
                         g.priority = prev;
                         g.priority_rank = prev_rank;
+                        g.priority_updated_at = now;
                     }
                 }
             }
@@ -514,7 +623,9 @@ impl BacklogApp {
         if self.secret_buf.ends_with("imscared") {
             self.secret_buf.clear();
             if !self.games.iter().any(|g| g.id == "imscared") {
-                self.games.push(imscared_easter_egg());
+                let mut egg = imscared_easter_egg();
+                egg.created_at = sync::now_ms();
+                self.games.push(egg);
                 self.normalize_priority_ranks();
                 self.persist();
                 self.set_toast("White Face: \"I know you're in here...\" (IMSCARED unlocked!)");
@@ -542,6 +653,12 @@ impl eframe::App for BacklogApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
+        self.poll_background_sync();
+        if !self.sync_in_flight && self.last_sync_attempt.elapsed() >= AUTO_SYNC_INTERVAL {
+            self.start_background_sync(false);
+        }
+        // Keep the 5-minute background auto-sync timer alive even when idle
+        ctx.request_repaint_after(Duration::from_secs(if self.sync_in_flight { 1 } else { 15 }));
         self.check_secret_code(ctx);
         if let Some((_, ts)) = &self.toast {
             if ts.elapsed() > Duration::from_secs(5) {
@@ -593,7 +710,13 @@ impl eframe::App for BacklogApp {
                                 )
                                 .clicked()
                             {
+                                let now = sync::now_ms();
                                 self.games = default_games();
+                                for g in &mut self.games {
+                                    g.status_updated_at = now;
+                                    g.priority_updated_at = now;
+                                }
+                                self.deleted_custom_ids.clear();
                                 self.separate_played_section = true;
                                 self.confirm_reset = false;
                                 self.last_undo = None;
@@ -644,6 +767,63 @@ impl eframe::App for BacklogApp {
                         {
                             self.start_spinner();
                         }
+
+                        // GitHub Private Repo Sync button + live status indicator
+                        let (sync_text, sync_fill, sync_text_col) = if self.sync_in_flight {
+                            (
+                                "Syncing...".to_string(),
+                                Color32::from_rgb(30, 58, 95),
+                                Color32::from_rgb(147, 197, 253),
+                            )
+                        } else if self.last_sync_error.is_some() {
+                            (
+                                "Sync Error (Retry)".to_string(),
+                                Color32::from_rgb(90, 28, 38),
+                                Color32::from_rgb(253, 164, 175),
+                            )
+                        } else if let Some(ok_ts) = self.last_sync_ok {
+                            let mins = ok_ts.elapsed().as_secs() / 60;
+                            let age = if mins == 0 {
+                                "just now".to_string()
+                            } else {
+                                format!("{mins}m ago")
+                            };
+                            (
+                                format!("Sync ({age})"),
+                                Color32::from_rgb(20, 56, 48),
+                                Color32::from_rgb(110, 231, 183),
+                            )
+                        } else {
+                            (
+                                "Sync Now".to_string(),
+                                Color32::from_rgb(32, 39, 52),
+                                Color32::from_rgb(203, 213, 225),
+                            )
+                        };
+
+                        let sync_btn = egui::Button::new(
+                            RichText::new(sync_text).size(12.0).strong().color(sync_text_col),
+                        )
+                        .fill(sync_fill)
+                        .rounding(Rounding::same(6.0));
+                        let sync_resp = ui.add_enabled(!self.sync_in_flight, sync_btn);
+                        if sync_resp.clicked() {
+                            self.start_background_sync(true);
+                        }
+                        let hover_tip = if let Some(err) = &self.last_sync_error {
+                            format!(
+                                "GitHub Sync Error: {err}\nConfig: {}",
+                                sync::sync_config_path().display()
+                            )
+                        } else {
+                            format!(
+                                "{}\nAuto-syncs every 5 min with private repo {}/{}.",
+                                self.last_sync_summary,
+                                sync::DEFAULT_OWNER,
+                                sync::DEFAULT_REPO
+                            )
+                        };
+                        sync_resp.on_hover_text(hover_tip);
                     });
                 });
 
@@ -954,6 +1134,7 @@ impl eframe::App for BacklogApp {
                                 } else {
                                     Some(self.new_url.trim().to_string())
                                 };
+                                let now = sync::now_ms();
                                 let new_game = Game {
                                     effort: String::new(),
                                     id,
@@ -981,6 +1162,9 @@ impl eframe::App for BacklogApp {
                                     priority_rank: if self.new_priority { rank } else { 0 },
                                     is_demo,
                                     direct_url,
+                                    status_updated_at: now,
+                                    priority_updated_at: now,
+                                    created_at: now,
                                 };
                                 self.games.insert(0, new_game);
                                 self.new_title.clear();

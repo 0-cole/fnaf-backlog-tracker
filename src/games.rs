@@ -71,6 +71,12 @@ pub struct Game {
     pub direct_url: Option<String>,
     #[serde(default)]
     pub effort: String,
+    #[serde(default)]
+    pub status_updated_at: u64,
+    #[serde(default)]
+    pub priority_updated_at: u64,
+    #[serde(default)]
+    pub created_at: u64,
 }
 
 impl Game {
@@ -149,6 +155,9 @@ fn game(
         is_demo,
         direct_url: direct_url.map(|s| s.to_string()),
         effort: String::new(),
+        status_updated_at: 0,
+        priority_updated_at: 0,
+        created_at: 0,
     }
 }
 
@@ -8017,6 +8026,21 @@ pub fn default_games() -> Vec<Game> {
             0,
             false,
             Some("https://store.steampowered.com/app/1035990/Dialtown_Phone_Dating_Sim/"),
+        ),
+        game(
+            "breaking-into-freddys",
+            "Breaking into Freddy's",
+            "EmilJoes Games",
+            "Game Jolt",
+            "In Development (Devlog)",
+            Category::SoonToRelease,
+            &[],
+            "First-person 3D ray-traced survival/puzzle fangame where you and your friends break into the abandoned FNaF 1 pizzeria to investigate a missing security guard.",
+            Status::Todo,
+            false,
+            0,
+            false,
+            None,
         ),
     ]
 }
