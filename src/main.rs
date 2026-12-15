@@ -99,6 +99,7 @@ struct BacklogApp {
     confirm_reset: bool,
     spinner: Option<SpinnerState>,
     secret_buf: String,
+    remote_rx: Option<std::sync::mpsc::Receiver<Vec<Game>>>,
 }
 
 impl BacklogApp {
@@ -137,6 +138,16 @@ impl BacklogApp {
             }
         }
 
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx_clone = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(remote_games) = fetch_remote_catalog() {
+                if tx.send(remote_games).is_ok() {
+                    ctx_clone.request_repaint();
+                }
+            }
+        });
+
         let mut app = Self {
             games,
             view_filter: ViewFilter::All,
@@ -158,12 +169,43 @@ impl BacklogApp {
             confirm_reset: false,
             spinner: None,
             secret_buf: String::new(),
+            remote_rx: Some(rx),
         };
         app.normalize_priority_ranks();
         if merged_new {
             app.persist();
         }
         app
+    }
+
+    fn merge_catalog(&mut self, catalog: Vec<Game>) -> usize {
+        let mut added = 0;
+        let mut changed = false;
+        for def in catalog {
+            if let Some(existing) = self.games.iter_mut().find(|g| g.id == def.id) {
+                if existing.effort.is_empty() && !def.effort.is_empty() {
+                    existing.effort = def.effort;
+                    changed = true;
+                }
+                if existing.direct_url.is_none() && def.direct_url.is_some() {
+                    existing.direct_url = def.direct_url;
+                    changed = true;
+                }
+                if def.category == Category::Freeroam && existing.category != Category::Freeroam {
+                    existing.category = Category::Freeroam;
+                    changed = true;
+                }
+            } else {
+                self.games.push(def);
+                added += 1;
+                changed = true;
+            }
+        }
+        if changed {
+            self.normalize_priority_ranks();
+            self.persist();
+        }
+        added
     }
 
     fn normalize_priority_ranks(&mut self) {
@@ -485,6 +527,21 @@ impl BacklogApp {
 
 impl eframe::App for BacklogApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(rx) = &self.remote_rx {
+            match rx.try_recv() {
+                Ok(remote_games) => {
+                    self.remote_rx = None;
+                    let added = self.merge_catalog(remote_games);
+                    if added > 0 {
+                        self.set_toast(format!("Synced {added} new game(s) from GitHub"));
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.remote_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         self.check_secret_code(ctx);
         if let Some((_, ts)) = &self.toast {
             if ts.elapsed() > Duration::from_secs(5) {
@@ -2224,7 +2281,32 @@ fn open_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+const REMOTE_CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/0-cole/fnaf-backlog-tracker/main/games.json";
+
+fn fetch_remote_catalog() -> Option<Vec<Game>> {
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-fsSL", "--max-time", "8", REMOTE_CATALOG_URL]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<Vec<Game>>(&out.stdout).ok()
+}
+
 fn main() -> eframe::Result<()> {
+    if std::env::args().any(|a| a == "--export-games") {
+        if let Ok(json) = serde_json::to_string_pretty(&default_games()) {
+            let _ = std::fs::write("games.json", json);
+        }
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1160.0, 820.0])

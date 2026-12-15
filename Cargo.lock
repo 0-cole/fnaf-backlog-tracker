@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "fnaf-backlog-tracker"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "eframe",
  "serde",
