@@ -85,9 +85,9 @@ struct SpinnerState {
 struct BacklogApp {
     games: Vec<Game>,
     view_filter: ViewFilter,
-    category_filter: Option<Category>,
+    category_filters: Vec<Category>,
     platform_filter: PlatformFilter,
-    effort_filter: Option<&'static str>,
+    effort_filters: Vec<&'static str>,
     search: String,
     separate_played_section: bool,
 
@@ -171,9 +171,9 @@ impl BacklogApp {
         let mut app = Self {
             games,
             view_filter: ViewFilter::All,
-            category_filter: None,
+            category_filters: Vec::new(),
             platform_filter: PlatformFilter::All,
-            effort_filter: None,
+            effort_filters: Vec::new(),
             search: String::new(),
             separate_played_section,
             show_add_panel: false,
@@ -513,18 +513,14 @@ impl BacklogApp {
                 }
             }
         }
-        if let Some(cat) = self.category_filter {
-            if g.category != cat {
-                return false;
-            }
+        if !self.category_filters.is_empty() && !self.category_filters.contains(&g.category) {
+            return false;
         }
         if !self.platform_filter.matches(&g.platform) {
             return false;
         }
-        if let Some(e) = self.effort_filter {
-            if g.effort != e {
-                return false;
-            }
+        if !self.effort_filters.is_empty() && !self.effort_filters.contains(&g.effort.as_str()) {
+            return false;
         }
         let q = self.search.trim().to_lowercase();
         if !q.is_empty() {
@@ -1018,42 +1014,50 @@ impl eframe::App for BacklogApp {
 
                     ui.separator();
 
-                    let all_active = self.category_filter.is_none();
+                    let all_active = self.category_filters.is_empty();
                     if ui
                         .selectable_label(all_active, RichText::new("All Categories").size(12.5))
                         .clicked()
                     {
-                        self.category_filter = None;
+                        self.category_filters.clear();
                     }
                     for cat in Category::ALL {
-                        let active = self.category_filter == Some(cat);
+                        let active = self.category_filters.contains(&cat);
                         if ui
                             .selectable_label(active, RichText::new(cat.short_label()).size(12.5))
                             .clicked()
                         {
-                            self.category_filter = if active { None } else { Some(cat) };
+                            if active {
+                                self.category_filters.retain(|&c| c != cat);
+                            } else {
+                                self.category_filters.push(cat);
+                            }
                         }
                     }
                     ui.separator();
 
-                    let eff_all = self.effort_filter.is_none();
+                    let eff_all = self.effort_filters.is_empty();
                     if ui
                         .selectable_label(eff_all, RichText::new("Any Effort").size(12.5))
                         .clicked()
                     {
-                        self.effort_filter = None;
+                        self.effort_filters.clear();
                     }
                     for (key, label) in [
                         ("high", "High Effort"),
                         ("medium", "Medium Effort"),
                         ("low", "Low Effort"),
                     ] {
-                        let active = self.effort_filter == Some(key);
+                        let active = self.effort_filters.contains(&key);
                         if ui
                             .selectable_label(active, RichText::new(label).size(12.5))
                             .clicked()
                         {
-                            self.effort_filter = if active { None } else { Some(key) };
+                            if active {
+                                self.effort_filters.retain(|&e| e != key);
+                            } else {
+                                self.effort_filters.push(key);
+                            }
                         }
                     }
                 });
@@ -1793,6 +1797,12 @@ impl eframe::App for BacklogApp {
                                         pending_actions.push(CardAction::SetStatus(
                                             g.id.clone(),
                                             Status::Played,
+                                        ));
+                                    }
+                                    if g.status != Status::Dropped && ui.button("Drop").clicked() {
+                                        pending_actions.push(CardAction::SetStatus(
+                                            g.id.clone(),
+                                            Status::Dropped,
                                         ));
                                     }
                                     if !g.priority && ui.button("Pin Priority").clicked() {
