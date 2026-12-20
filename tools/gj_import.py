@@ -183,6 +183,22 @@ def normalize(raw: dict, ignore_status: bool) -> dict | None:
     }
 
 
+_RE_CANCELED = re.compile(r"\bcancell?ed\b", re.I)
+_RE_JOKE = re.compile(r"[\[(]\s*joke\s*[\])]|\b(joke\s+game|shitpost|april\s+fools?)\b", re.I)
+
+
+def is_canceled_or_joke(r: dict) -> bool:
+    """True when canceled, or explicitly marked joke/shitpost with < 50 followers."""
+    if r.get("dev_status") == "canceled":
+        return True
+    title = r.get("title") or ""
+    if _RE_CANCELED.search(title):
+        return True
+    if _RE_JOKE.search(title) and (r.get("followers") or 0) < 50:
+        return True
+    return False
+
+
 def is_non_english_only(r: dict) -> bool:
     """True when the title is in another language with no English title/description."""
     title = r.get("title") or ""
@@ -571,10 +587,10 @@ def main() -> int:
     recs, meta = load_scrape(args.scrape, args.ignore_status)
     probe(recs, meta, args)
     before = len(recs)
-    recs = [r for r in recs if r["dev_status"] != "canceled" and not is_non_english_only(r)]
+    recs = [r for r in recs if not is_canceled_or_joke(r) and not is_non_english_only(r)]
     skipped_lang = before - len(recs)
     if skipped_lang:
-        print(f"   filtered out {skipped_lang} canceled / non-English-only games.")
+        print(f"   filtered out {skipped_lang} canceled / joke / non-English-only games.")
 
     known = list(games)
     state_path = args.state or os.path.join(os.path.dirname(os.path.abspath(args.games)), "target", "release", "fnaf_backlog_state.json")
