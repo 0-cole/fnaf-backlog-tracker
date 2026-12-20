@@ -90,6 +90,7 @@ struct BacklogApp {
     effort_filters: Vec<&'static str>,
     search: String,
     separate_played_section: bool,
+    render_limit: usize,
 
     show_add_panel: bool,
     new_title: String,
@@ -176,6 +177,7 @@ impl BacklogApp {
             effort_filters: Vec::new(),
             search: String::new(),
             separate_played_section,
+            render_limit: 150,
             show_add_panel: false,
             new_title: String::new(),
             new_creator: String::new(),
@@ -490,6 +492,11 @@ impl BacklogApp {
     }
 
     fn matches_filters(&self, g: &Game) -> bool {
+        let q = self.search.trim().to_lowercase();
+        self.matches_filters_q(g, &q)
+    }
+
+    fn matches_filters_q(&self, g: &Game, q: &str) -> bool {
         match self.view_filter {
             ViewFilter::All => {}
             ViewFilter::Priority => {
@@ -522,13 +529,12 @@ impl BacklogApp {
         if !self.effort_filters.is_empty() && !self.effort_filters.contains(&g.effort.as_str()) {
             return false;
         }
-        let q = self.search.trim().to_lowercase();
         if !q.is_empty() {
-            let hit = g.title.to_lowercase().contains(&q)
-                || g.creator.to_lowercase().contains(&q)
-                || g.platform.to_lowercase().contains(&q)
-                || g.hook.to_lowercase().contains(&q)
-                || g.youtubers.iter().any(|y| y.to_lowercase().contains(&q));
+            let hit = g.title.to_lowercase().contains(q)
+                || g.creator.to_lowercase().contains(q)
+                || g.platform.to_lowercase().contains(q)
+                || g.hook.to_lowercase().contains(q)
+                || g.youtubers.iter().any(|y| y.to_lowercase().contains(q));
             if !hit {
                 return false;
             }
@@ -1243,11 +1249,11 @@ impl eframe::App for BacklogApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let filtered: Vec<Game> = self
+                        let q = self.search.trim().to_lowercase();
+                        let filtered: Vec<&Game> = self
                             .games
                             .iter()
-                            .filter(|g| self.matches_filters(g))
-                            .cloned()
+                            .filter(|g| self.matches_filters_q(g, &q))
                             .collect();
 
                         if filtered.is_empty() {
@@ -1274,12 +1280,12 @@ impl eframe::App for BacklogApp {
                             self.view_filter,
                             ViewFilter::All | ViewFilter::Priority | ViewFilter::Todo
                         ) {
-                            let mut prio_games: Vec<Game> = filtered
+                            let mut prio_games: Vec<&Game> = filtered
                                 .iter()
+                                .copied()
                                 .filter(|g| g.priority && g.status == Status::Todo)
-                                .cloned()
                                 .collect();
-                            prio_games.sort_by_key(|g| (g.priority_rank, g.title.clone()));
+                            prio_games.sort_by_key(|g| (g.priority_rank, &g.title));
 
                             if !prio_games.is_empty() {
                                 render_section_header(
@@ -1309,9 +1315,13 @@ impl eframe::App for BacklogApp {
                             return;
                         }
 
+                        let mut budget = self.render_limit;
+                        let mut hidden_count: usize = 0;
+
                         if self.view_filter == ViewFilter::Played {
-                            let played: Vec<Game> = filtered
-                                .into_iter()
+                            let played: Vec<&Game> = filtered
+                                .iter()
+                                .copied()
                                 .filter(|g| g.status == Status::Played)
                                 .collect();
                             render_section_header(
@@ -1321,16 +1331,20 @@ impl eframe::App for BacklogApp {
                                 played.len(),
                                 Color32::from_rgb(16, 185, 129),
                             );
-                            for g in &played {
+                            let take = played.len().min(budget);
+                            hidden_count += played.len() - take;
+                            for g in &played[..take] {
                                 render_game_card(ui, g, false, false, false, &mut pending_actions);
                                 ui.add_space(7.0);
                             }
+                            render_show_more_footer(ui, hidden_count, &mut self.render_limit);
                             return;
                         }
 
                         if self.view_filter == ViewFilter::Dropped {
-                            let dropped: Vec<Game> = filtered
-                                .into_iter()
+                            let dropped: Vec<&Game> = filtered
+                                .iter()
+                                .copied()
                                 .filter(|g| g.status == Status::Dropped)
                                 .collect();
                             render_section_header(
@@ -1340,17 +1354,21 @@ impl eframe::App for BacklogApp {
                                 dropped.len(),
                                 Color32::from_rgb(225, 29, 72),
                             );
-                            for g in &dropped {
+                            let take = dropped.len().min(budget);
+                            hidden_count += dropped.len() - take;
+                            for g in &dropped[..take] {
                                 render_game_card(ui, g, false, false, false, &mut pending_actions);
                                 ui.add_space(7.0);
                             }
+                            render_show_more_footer(ui, hidden_count, &mut self.render_limit);
                             return;
                         }
 
                         // ViewFilter::All or ViewFilter::Todo
                         for cat in Category::ALL {
-                            let cat_games: Vec<Game> = filtered
+                            let cat_games: Vec<&Game> = filtered
                                 .iter()
+                                .copied()
                                 .filter(|g| {
                                     if g.category != cat {
                                         return false;
@@ -1364,10 +1382,13 @@ impl eframe::App for BacklogApp {
                                     }
                                     true
                                 })
-                                .cloned()
                                 .collect();
 
                             if !cat_games.is_empty() {
+                                if budget == 0 {
+                                    hidden_count += cat_games.len();
+                                    continue;
+                                }
                                 render_section_header(
                                     ui,
                                     cat.title(),
@@ -1375,7 +1396,10 @@ impl eframe::App for BacklogApp {
                                     cat_games.len(),
                                     category_color(cat),
                                 );
-                                for g in &cat_games {
+                                let take = cat_games.len().min(budget);
+                                budget -= take;
+                                hidden_count += cat_games.len() - take;
+                                for g in &cat_games[..take] {
                                     render_game_card(
                                         ui,
                                         g,
@@ -1392,63 +1416,78 @@ impl eframe::App for BacklogApp {
 
                         // Separate Played Vault & Dropped sections at bottom when enabled
                         if self.separate_played_section && self.view_filter == ViewFilter::All {
-                            let played: Vec<Game> = filtered
+                            let played: Vec<&Game> = filtered
                                 .iter()
+                                .copied()
                                 .filter(|g| g.status == Status::Played)
-                                .cloned()
                                 .collect();
                             if !played.is_empty() {
-                                ui.separator();
-                                ui.add_space(10.0);
-                                render_section_header(
-                                    ui,
-                                    "PLAYED / COMPLETED VAULT",
-                                    "Completed games automatically move here so your queue stays clean",
-                                    played.len(),
-                                    Color32::from_rgb(16, 185, 129),
-                                );
-                                for g in &played {
-                                    render_game_card(
+                                if budget == 0 {
+                                    hidden_count += played.len();
+                                } else {
+                                    ui.separator();
+                                    ui.add_space(10.0);
+                                    render_section_header(
                                         ui,
-                                        g,
-                                        false,
-                                        false,
-                                        false,
-                                        &mut pending_actions,
+                                        "PLAYED / COMPLETED VAULT",
+                                        "Completed games automatically move here so your queue stays clean",
+                                        played.len(),
+                                        Color32::from_rgb(16, 185, 129),
                                     );
-                                    ui.add_space(7.0);
+                                    let take = played.len().min(budget);
+                                    budget -= take;
+                                    hidden_count += played.len() - take;
+                                    for g in &played[..take] {
+                                        render_game_card(
+                                            ui,
+                                            g,
+                                            false,
+                                            false,
+                                            false,
+                                            &mut pending_actions,
+                                        );
+                                        ui.add_space(7.0);
+                                    }
+                                    ui.add_space(12.0);
                                 }
-                                ui.add_space(12.0);
                             }
 
-                            let dropped: Vec<Game> = filtered
+                            let dropped: Vec<&Game> = filtered
                                 .iter()
+                                .copied()
                                 .filter(|g| g.status == Status::Dropped)
-                                .cloned()
                                 .collect();
                             if !dropped.is_empty() {
-                                ui.separator();
-                                ui.add_space(10.0);
-                                render_section_header(
-                                    ui,
-                                    "DROPPED / SKIPPED",
-                                    "Click 'Restore' to move any game back to your To-Do list",
-                                    dropped.len(),
-                                    Color32::from_rgb(225, 29, 72),
-                                );
-                                for g in &dropped {
-                                    render_game_card(
+                                if budget == 0 {
+                                    hidden_count += dropped.len();
+                                } else {
+                                    ui.separator();
+                                    ui.add_space(10.0);
+                                    render_section_header(
                                         ui,
-                                        g,
-                                        false,
-                                        false,
-                                        false,
-                                        &mut pending_actions,
+                                        "DROPPED / SKIPPED",
+                                        "Click 'Restore' to move any game back to your To-Do list",
+                                        dropped.len(),
+                                        Color32::from_rgb(225, 29, 72),
                                     );
-                                    ui.add_space(7.0);
+                                    let take = dropped.len().min(budget);
+                                    hidden_count += dropped.len() - take;
+                                    for g in &dropped[..take] {
+                                        render_game_card(
+                                            ui,
+                                            g,
+                                            false,
+                                            false,
+                                            false,
+                                            &mut pending_actions,
+                                        );
+                                        ui.add_space(7.0);
+                                    }
                                 }
                             }
                         }
+
+                        render_show_more_footer(ui, hidden_count, &mut self.render_limit);
                     });
             });
 
@@ -1882,6 +1921,32 @@ fn paint_legend_dot(ui: &mut egui::Ui, color: Color32, label: &str) {
                 .color(Color32::from_rgb(175, 184, 200)),
         );
     });
+}
+
+fn render_show_more_footer(ui: &mut egui::Ui, hidden_count: usize, render_limit: &mut usize) {
+    if hidden_count == 0 {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                egui::Button::new(
+                    RichText::new(format!("Show 150 More ({hidden_count} more hidden)"))
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(Color32::from_rgb(37, 99, 235)),
+            )
+            .clicked()
+        {
+            *render_limit = render_limit.saturating_add(150);
+        }
+        if ui.button("Show All").clicked() {
+            *render_limit = usize::MAX / 2;
+        }
+    });
+    ui.add_space(16.0);
 }
 
 fn render_section_header(
