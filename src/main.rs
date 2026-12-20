@@ -97,6 +97,7 @@ struct BacklogApp {
     new_creator: String,
     new_platform: String,
     new_category: Category,
+    new_effort: String,
     new_hook: String,
     new_url: String,
     new_priority: bool,
@@ -183,6 +184,7 @@ impl BacklogApp {
             new_creator: String::new(),
             new_platform: "Game Jolt".to_string(),
             new_category: Category::Favorites,
+            new_effort: String::new(),
             new_hook: String::new(),
             new_url: String::new(),
             new_priority: true,
@@ -1121,6 +1123,28 @@ impl eframe::App for BacklogApp {
                                         );
                                     }
                                 });
+                            let eff_label = match self.new_effort.as_str() {
+                                "low" => "Low Effort",
+                                "medium" => "Medium Effort",
+                                "high" => "High Effort",
+                                _ => "Effort: Unset",
+                            };
+                            egui::ComboBox::from_id_salt("new_effort_combo")
+                                .selected_text(eff_label)
+                                .show_ui(ui, |ui| {
+                                    for (val, label) in [
+                                        ("", "Effort: Unset"),
+                                        ("low", "Low Effort"),
+                                        ("medium", "Medium Effort"),
+                                        ("high", "High Effort"),
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.new_effort,
+                                            val.to_string(),
+                                            label,
+                                        );
+                                    }
+                                });
                             ui.checkbox(&mut self.new_priority, "Pin as Priority");
                         });
                         ui.add_space(6.0);
@@ -1158,7 +1182,7 @@ impl eframe::App for BacklogApp {
                                 };
                                 let now = sync::now_ms();
                                 let new_game = Game {
-                                    effort: String::new(),
+                                    effort: self.new_effort.clone(),
                                     id,
                                     title: title.clone(),
                                     creator: if self.new_creator.trim().is_empty() {
@@ -1191,6 +1215,7 @@ impl eframe::App for BacklogApp {
                                 self.games.insert(0, new_game);
                                 self.new_title.clear();
                                 self.new_creator.clear();
+                                self.new_effort.clear();
                                 self.new_hook.clear();
                                 self.new_url.clear();
                                 self.show_add_panel = false;
